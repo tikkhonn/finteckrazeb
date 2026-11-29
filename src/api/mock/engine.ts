@@ -12,18 +12,21 @@ import type { ProfileId } from '@/domain/profile';
 import {
   applyCheckOk,
   applyMismatch,
+  isPaymentBlockedByStaff,
   normalizeUserRisk,
+  previewVisitRisk,
   scorePaymentVisit,
+  stablePreviewRng,
+  STAFF_HOLD_BEFORE_PAY,
 } from '@/domain/risk/scoreVisit';
 import type {
-  AttentionEntry,
+  AssistantSessionEntry,
   Cart,
   CartActor,
   CartItem,
   CatalogItem,
   Consent,
   DomainEvent,
-  ExitLaneEntry,
   Payment,
   Purchase,
   PurchaseSummary,
@@ -32,6 +35,7 @@ import type {
   RiskCheck,
   Session,
   SimulatorConfig,
+  StaffCheck,
   Store,
   StoreTillExchange,
   UserRiskState,
@@ -228,6 +232,7 @@ export class MockEngine {
       cart: withTotals([], 1),
       createdAt: now,
       updatedAt: now,
+      staffCheck: { status: 'none', sanctionRecorded: false },
     };
     this.state.sessions[session.id] = session;
     this.record(session.id, 'start_session', 'customer', `Сессия в «${store.name}»`);
@@ -419,6 +424,10 @@ export class MockEngine {
       if (current && (current.status === 'pending' || current.status === 'unknown' || current.status === 'succeeded')) {
         return this.clonePayment(current);
       }
+    }
+
+    if (isPaymentBlockedByStaff(session.staffCheck)) {
+      throw new VtbGoError('STAFF_CHECK_REQUIRED', STAFF_HOLD_BEFORE_PAY);
     }
 
     if (req.cartVersion !== session.cart.version) {
@@ -632,61 +641,61 @@ export class MockEngine {
     }
   }
 
-  listAssistantBoard(): { exit: ExitLaneEntry[]; attention: AttentionEntry[] } {
+  listAssistantBoard(): { active: AssistantSessionEntry[]; completed: AssistantSessionEntry[] } {
+    const openStatuses: Session['status'][] = ['shopping', 'reviewing', 'declined'];
     const paidStatuses: Session['status'][] = ['paid_awaiting_receipt', 'completed', 'refund_requested', 'refund_approved', 'refunded'];
-    const exit: ExitLaneEntry[] = [];
-    const attention: AttentionEntry[] = [];
+    const active: AssistantSessionEntry[] = [];
+    const completed: AssistantSessionEntry[] = [];
 
     for (const session of Object.values(this.state.sessions)) {
-      if (!paidStatuses.includes(session.status) || !session.paymentId) {
-        continue;
+      if (openStatuses.includes(session.status)) {
+        active.push(this.toAssistantEntry(session));
+      } else if (paidStatuses.includes(session.status)) {
+        completed.push(this.toAssistantEntry(session));
       }
-      const check = this.riskChecks()[session.id];
-      if (!check) {
-        continue;
-      }
-      const paidAt = this.requirePayment(session.paymentId).createdAt;
-      if (check.attentionRequired && check.resolved === 'pending') {
-        attention.push({
-          sessionId: session.id,
-          storeName: session.storeName,
-          level: check.level,
-          reasons: [...check.reasons],
-          spotItems: check.spotItems.map((item) => ({ ...item })),
-          itemCount: check.itemCount,
-          total: check.total,
-          paidAt,
-        });
-        continue;
-      }
-      exit.push({
-        sessionId: session.id,
-        storeName: session.storeName,
-        itemCount: check.itemCount,
-        total: check.total,
-        paidAt,
-      });
     }
 
-    const byRecent = (a: { paidAt: number }, b: { paidAt: number }) => b.paidAt - a.paidAt;
+    const byRecent = (a: AssistantSessionEntry, b: AssistantSessionEntry) => (b.paidAt ?? 0) - (a.paidAt ?? 0);
     return {
-      exit: exit.sort(byRecent),
-      attention: attention.sort(byRecent),
+      active: active.sort(byRecent),
+      completed: completed.sort(byRecent),
     };
   }
 
-  confirmRiskCheck(sessionId: string): RiskCheck {
-    const check = this.requireRiskCheck(sessionId);
-    if (check.resolved !== 'pending') {
-      return { ...check, reasons: [...check.reasons], spotItems: [...check.spotItems] };
+  requestStaffCheck(sessionId: string): StaffCheck {
+    const session = this.requireSession(sessionId);
+    const current = this.readStaffCheck(session);
+    if (current.status === 'pending') {
+      return { ...current };
     }
-    const profileId = check.profileId as ProfileId;
-    const profiles = this.userRiskProfiles();
-    profiles[profileId] = applyCheckOk(profileId, profiles[profileId]);
-    const next: RiskCheck = { ...check, resolved: 'ok', attentionRequired: false };
-    this.riskChecks()[sessionId] = next;
-    this.record(sessionId, 'risk_check_ok', 'store', 'Сверка ОК');
-    return { ...next, reasons: [...next.reasons], spotItems: [...next.spotItems] };
+    if (current.status === 'mismatch' || current.status === 'no_show') {
+      throw new VtbGoError('INVALID_STATE', 'По этой сессии проверка уже назначена.');
+    }
+    const next: StaffCheck = { status: 'pending', sanctionRecorded: false };
+    session.staffCheck = next;
+    session.updatedAt = this.deps.now();
+    this.record(sessionId, 'staff_check_requested', 'store', 'Сотрудник отправил на проверку');
+    return { ...next };
+  }
+
+  confirmRiskCheck(sessionId: string): StaffCheck {
+    const session = this.requireSession(sessionId);
+    const current = this.readStaffCheck(session);
+    if (current.status === 'pending') {
+      const profileId = this.profileId();
+      const profiles = this.userRiskProfiles();
+      profiles[profileId] = applyCheckOk(profileId, profiles[profileId]);
+      session.staffCheck = { status: 'ok', sanctionRecorded: false };
+      this.touchStoredCheck(sessionId, 'ok');
+      this.record(sessionId, 'risk_check_ok', 'store', 'Сверка ОК');
+    } else if (current.status === 'no_show') {
+      session.staffCheck = { status: 'ok', sanctionRecorded: true };
+      this.record(sessionId, 'risk_check_ok', 'store', 'Сверка ОК после неявки');
+    } else {
+      throw new VtbGoError('INVALID_STATE', 'Сверку можно закрыть только по отправленной проверке.');
+    }
+    session.updatedAt = this.deps.now();
+    return { ...session.staffCheck };
   }
 
   releaseToStore(sessionId: string): StoreTillExchange {
@@ -701,15 +710,12 @@ export class MockEngine {
     };
   }
 
-  reportRiskMismatch(sessionId: string): RiskCheck {
-    const check = this.requireRiskCheck(sessionId);
-    const profileId = check.profileId as ProfileId;
-    const profiles = this.userRiskProfiles();
-    profiles[profileId] = applyMismatch(profileId, profiles[profileId]);
-    const next: RiskCheck = { ...check, resolved: 'mismatch', level: 'red', attentionRequired: false };
-    this.riskChecks()[sessionId] = next;
-    this.record(sessionId, 'risk_check_mismatch', 'store', 'Расхождение на сверке');
-    return { ...next, reasons: [...next.reasons], spotItems: [...next.spotItems] };
+  reportRiskMismatch(sessionId: string): StaffCheck {
+    return this.closeStaffCheck(sessionId, 'mismatch', 'risk_check_mismatch', 'Расхождение на сверке');
+  }
+
+  reportNoShow(sessionId: string): StaffCheck {
+    return this.closeStaffCheck(sessionId, 'no_show', 'staff_check_no_show', 'Покупатель не подошёл');
   }
 
   private succeedPayment(session: Session, payment: Payment, receiptMode: SimulatorConfig['receiptMode']): void {
@@ -912,12 +918,76 @@ export class MockEngine {
     return this.state.userRiskByProfile;
   }
 
-  private requireRiskCheck(sessionId: string): RiskCheck {
+  private toAssistantEntry(session: Session): AssistantSessionEntry {
+    const stored = this.riskChecks()[session.id];
+    const preview = stored ?? this.previewSessionRisk(session);
+    const paidAt = session.paymentId ? this.state.payments[session.paymentId]?.createdAt : undefined;
+    return {
+      sessionId: session.id,
+      storeName: session.storeName,
+      itemCount: session.cart.items.reduce((sum, item) => sum + item.qty, 0),
+      total: session.cart.total,
+      paidAt,
+      level: preview.level,
+      reasons: [...preview.reasons],
+      spotItems: preview.spotItems.map((item) => ({ ...item })),
+      staffStatus: this.readStaffCheck(session).status,
+    };
+  }
+
+  private previewSessionRisk(session: Session): RiskCheck {
+    const profileId = this.profileId();
+    const items = session.cart.items.map((item) => withLineCashback({ ...item, exciseCodes: item.exciseCodes ?? [] }));
+    const check = previewVisitRisk({
+      profileId,
+      startedAt: session.createdAt,
+      now: this.deps.now(),
+      cartItems: items,
+      cartTotal: session.cart.total,
+      removedLines: session.removedBeforePay ?? [],
+      userRisk: normalizeUserRisk(profileId, this.userRiskProfiles()[profileId]),
+      rng: stablePreviewRng(session.id, session.cart.version),
+    });
+    check.sessionId = session.id;
+    return check;
+  }
+
+  private readStaffCheck(session: Session): StaffCheck {
+    return session.staffCheck ?? { status: 'none', sanctionRecorded: false };
+  }
+
+  private profileId(): ProfileId {
+    return this.deps.getProfileId?.() ?? 'anna';
+  }
+
+  private closeStaffCheck(
+    sessionId: string,
+    status: 'mismatch' | 'no_show',
+    action: string,
+    message: string,
+  ): StaffCheck {
+    const session = this.requireSession(sessionId);
+    const current = this.readStaffCheck(session);
+    if (current.status !== 'pending') {
+      throw new VtbGoError('INVALID_STATE', 'Сначала отправьте покупателя на проверку.');
+    }
+    const profileId = this.profileId();
+    const profiles = this.userRiskProfiles();
+    profiles[profileId] = applyMismatch(profileId, profiles[profileId]);
+    const next: StaffCheck = { status, sanctionRecorded: true };
+    session.staffCheck = next;
+    session.updatedAt = this.deps.now();
+    this.touchStoredCheck(sessionId, 'mismatch');
+    this.record(sessionId, action, 'store', message);
+    return { ...next };
+  }
+
+  private touchStoredCheck(sessionId: string, resolved: RiskCheck['resolved']): void {
     const check = this.riskChecks()[sessionId];
     if (!check) {
-      throw new VtbGoError('INVALID_STATE', 'Для сессии нет решения по риску.');
+      return;
     }
-    return check;
+    this.riskChecks()[sessionId] = { ...check, resolved, attentionRequired: false };
   }
 
   private storeTillBySession(): Record<string, StoreTillExchange> {
@@ -958,7 +1028,7 @@ export class MockEngine {
     check.sessionId = session.id;
     profiles[profileId] = nextUserRisk;
     this.riskChecks()[session.id] = check;
-    payment.customerNotice = check.customerNotice;
+    payment.customerNotice = false;
     const flagLine = check.reasons.length > 0 ? check.reasons.join('; ') : 'чистый визит';
     this.record(session.id, 'risk_score', 'system', `${check.level}: ${flagLine}`);
   }

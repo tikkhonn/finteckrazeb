@@ -14,7 +14,8 @@ export type VtbGoErrorCode =
   | 'AWAITING_EXCISE'
   | 'DUPLICATE_EXCISE_CODE'
   | 'AGE_RESTRICTED_18_PLUS'
-  | 'CATALOG_SWITCH_BLOCKED';
+  | 'CATALOG_SWITCH_BLOCKED'
+  | 'STAFF_CHECK_REQUIRED';
 
 export class VtbGoError extends Error {
   constructor(

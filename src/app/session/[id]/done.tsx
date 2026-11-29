@@ -1,7 +1,7 @@
 import { router, useLocalSearchParams } from 'expo-router';
 import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
 
-import { ExitTurnstilePass } from '@/features/ExitTurnstilePass';
+import { STAFF_HOLD_AFTER_PAY, shouldCallCustomerToStaff } from '@/domain/risk/scoreVisit';
 import { SpotCheckNotice } from '@/features/SpotCheckNotice';
 import { PurchaseSuccessHeader } from '@/features/PurchaseSuccessHeader';
 import { ReceiptPendingCard } from '@/features/ReceiptPendingCard';
@@ -40,13 +40,11 @@ export default function DoneScreen() {
       </AnimatedEnter>
 
       <AnimatedEnter index={1}>
-        {purchase.payment?.customerNotice ? <SpotCheckNotice /> : null}
+        {shouldCallCustomerToStaff(purchase.session.staffCheck) ? (
+          <SpotCheckNotice message={STAFF_HOLD_AFTER_PAY} />
+        ) : null}
         {purchase.receipt ? (
           <View style={{ gap: spacing.md, width: '100%' }}>
-            <ExitTurnstilePass
-              receiptId={purchase.receipt.id}
-              refundCount={refundSlots(purchase.session.status, purchase.refunds.length)}
-            />
             <ReceiptView receipt={purchase.receipt} storeName={purchase.session.storeName} />
           </View>
         ) : (
@@ -67,13 +65,6 @@ export default function DoneScreen() {
       </AnimatedEnter>
     </Screen>
   );
-}
-
-function refundSlots(status: string, count: number): number {
-  if (status !== 'refund_requested' && status !== 'refund_approved') {
-    return 0;
-  }
-  return Math.max(count, 1);
 }
 
 const styles = StyleSheet.create({

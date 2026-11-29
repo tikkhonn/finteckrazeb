@@ -1,14 +1,13 @@
-import { StyleSheet, Text, View } from 'react-native';
+import { StyleSheet, Text } from 'react-native';
 
-import { CUSTOMER_SPOT_CHECK_NOTICE } from '@/domain/risk/scoreVisit';
 import { Card, spacing, useTheme } from '@/ui';
 
-export function SpotCheckNotice() {
+export function SpotCheckNotice({ message }: { message: string }) {
   const { colors } = useTheme();
   return (
     <Card variant="elevated" style={styles.card}>
-      <Text style={[styles.title, { color: colors.text }]}>Точка выхода</Text>
-      <Text style={[styles.body, { color: colors.textMuted }]}>{CUSTOMER_SPOT_CHECK_NOTICE}</Text>
+      <Text style={[styles.title, { color: colors.text }]}>Проверка на КСО</Text>
+      <Text style={[styles.body, { color: colors.textMuted }]}>{message}</Text>
     </Card>
   );
 }

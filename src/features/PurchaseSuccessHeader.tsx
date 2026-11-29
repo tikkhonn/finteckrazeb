@@ -27,9 +27,7 @@ export function PurchaseSuccessHeader({ total, storeName, paidAt }: Props) {
       <Amount value={total} size="lg" />
       <Text style={[styles.store, { color: colors.text }]}>{storeName}</Text>
       {when ? <Text style={[styles.meta, { color: colors.textMuted }]}>{when}</Text> : null}
-      <Text style={[styles.hint, { color: colors.textMuted }]}>
-        Электронный чек ниже. Покажите экран сотруднику, если магазин проводит выборочную проверку.
-      </Text>
+      <Text style={[styles.hint, { color: colors.textMuted }]}>Электронный чек ниже.</Text>
     </View>
   );
 }

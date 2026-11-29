@@ -65,6 +65,12 @@ export interface Cart {
 
 export type RiskLevel = 'clear' | 'yellow' | 'red';
 export type RiskResolution = 'pending' | 'ok' | 'mismatch';
+export type StaffCheckStatus = 'none' | 'pending' | 'ok' | 'mismatch' | 'no_show';
+
+export interface StaffCheck {
+  status: StaffCheckStatus;
+  sanctionRecorded: boolean;
+}
 
 export interface SessionRemovedLine {
   name: string;
@@ -83,6 +89,7 @@ export interface Session {
   createdAt: number;
   updatedAt: number;
   removedBeforePay?: SessionRemovedLine[];
+  staffCheck?: StaffCheck;
 }
 
 export interface UserRiskState {
@@ -200,23 +207,16 @@ export interface StoreTillExchange {
   status: StoreTillStatus;
 }
 
-export interface ExitLaneEntry {
+export interface AssistantSessionEntry {
   sessionId: string;
   storeName: string;
   itemCount: number;
   total: number;
-  paidAt: number;
-}
-
-export interface AttentionEntry {
-  sessionId: string;
-  storeName: string;
+  paidAt?: number;
   level: RiskLevel;
   reasons: string[];
   spotItems: RiskSpotItem[];
-  itemCount: number;
-  total: number;
-  paidAt: number;
+  staffStatus: StaffCheckStatus;
 }
 
 export type CatalogPreset = 'basic' | 'full';

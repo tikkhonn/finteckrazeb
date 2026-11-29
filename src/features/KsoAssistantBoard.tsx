@@ -4,7 +4,7 @@ import { Alert, StyleSheet, Text, View } from 'react-native';
 import { getMockApi } from '@/api/apiProvider';
 import { isVtbGoError } from '@/domain/errors';
 import { formatRub } from '@/domain/money';
-import type { AttentionEntry, ExitLaneEntry } from '@/domain/types';
+import type { AssistantSessionEntry, StaffCheckStatus } from '@/domain/types';
 import { Button, Card, Chip, spacing, useTheme } from '@/ui';
 
 function levelColor(level: string, colors: ReturnType<typeof useTheme>['colors']) {
@@ -20,8 +20,8 @@ function levelColor(level: string, colors: ReturnType<typeof useTheme>['colors']
 export function KsoAssistantBoard() {
   const { colors } = useTheme();
   const mock = getMockApi();
-  const [exit, setExit] = useState<ExitLaneEntry[]>([]);
-  const [attention, setAttention] = useState<AttentionEntry[]>([]);
+  const [active, setActive] = useState<AssistantSessionEntry[]>([]);
+  const [completed, setCompleted] = useState<AssistantSessionEntry[]>([]);
 
   useEffect(() => {
     if (!mock) {
@@ -29,89 +29,134 @@ export function KsoAssistantBoard() {
     }
     const pull = () => {
       const board = mock.listAssistantBoard();
-      setExit(board.exit);
-      setAttention(board.attention);
+      setActive(board.active);
+      setCompleted(board.completed);
     };
     pull();
     const timer = setInterval(pull, 1000);
     return () => clearInterval(timer);
   }, [mock]);
 
-  async function onOk(sessionId: string) {
-    if (!mock) {
-      return;
-    }
+  async function run(action: () => Promise<unknown>, title: string) {
     try {
-      await mock.confirmRiskCheck(sessionId);
+      await action();
     } catch (err) {
-      Alert.alert('Сверка', isVtbGoError(err) ? err.message : 'Не удалось подтвердить');
+      Alert.alert(title, isVtbGoError(err) ? err.message : 'Не удалось выполнить');
     }
   }
 
-  async function onMismatch(sessionId: string) {
-    if (!mock) {
-      return;
-    }
-    try {
-      await mock.reportRiskMismatch(sessionId);
-    } catch (err) {
-      Alert.alert('Сверка', isVtbGoError(err) ? err.message : 'Не удалось зафиксировать');
-    }
+  function renderSession(item: AssistantSessionEntry) {
+    return (
+      <SessionRow
+        key={item.sessionId}
+        item={item}
+        onRequest={() => void run(() => mock!.requestStaffCheck(item.sessionId), 'Проверка')}
+        onOk={() => void run(() => mock!.confirmRiskCheck(item.sessionId), 'Сверка')}
+        onMismatch={() => void run(() => mock!.reportRiskMismatch(item.sessionId), 'Сверка')}
+        onNoShow={() => void run(() => mock!.reportNoShow(item.sessionId), 'Сверка')}
+      />
+    );
   }
 
   return (
     <View style={styles.root}>
       <Card>
-        <Text style={[styles.section, { color: colors.text }]}>Оплатили и выходят сейчас</Text>
-        {exit.length === 0 ? (
-          <Text style={{ color: colors.textMuted }}>Никого у выхода</Text>
+        <Text style={[styles.section, { color: colors.text }]}>Активные покупки</Text>
+        {active.length === 0 ? (
+          <Text style={{ color: colors.textMuted }}>Открытых корзин нет</Text>
         ) : (
-          exit.map((item) => (
-            <View key={item.sessionId} style={[styles.row, { borderColor: colors.border }]}>
-              <Chip label="ОПЛАЧЕНО" variant="onDark" />
-              <Text style={[styles.sessionId, { color: colors.textMuted }]}>Сессия {item.sessionId}</Text>
-              <Text style={[styles.store, { color: colors.text }]}>{item.storeName}</Text>
-              <Text style={[styles.meta, { color: colors.textMuted }]}>
-                {item.itemCount} поз. · {formatRub(item.total)}
-              </Text>
-            </View>
-          ))
+          active.map(renderSession)
         )}
       </Card>
-
       <Card>
-        <Text style={[styles.section, { color: colors.text }]}>Требуют внимания</Text>
-        {attention.length === 0 ? (
-          <Text style={{ color: colors.textMuted }}>Очередь пуста</Text>
+        <Text style={[styles.section, { color: colors.text }]}>Завершённые</Text>
+        {completed.length === 0 ? (
+          <Text style={{ color: colors.textMuted }}>Оплаченных сессий нет</Text>
         ) : (
-          attention.map((item) => (
-            <View key={item.sessionId} style={[styles.alertBox, { borderColor: levelColor(item.level, colors) }]}>
-              <Text style={[styles.sessionId, { color: colors.textMuted }]}>Сессия {item.sessionId}</Text>
-              <Text style={[styles.store, { color: colors.text }]}>{item.storeName}</Text>
-              <Text style={[styles.meta, { color: levelColor(item.level, colors) }]}>
-                {item.itemCount} поз. · {formatRub(item.total)}
-              </Text>
-              {item.reasons.map((reason) => (
-                <Text key={reason} style={[styles.reason, { color: colors.textMuted }]}>
-                  • {reason}
-                </Text>
-              ))}
-              <Text style={[styles.subhead, { color: colors.text }]}>Быстрая сверка 2 позиций</Text>
-              {item.spotItems.map((spot) => (
-                <Text key={`${item.sessionId}-${spot.name}`} style={{ color: colors.text, fontSize: 13 }}>
-                  {spot.name} ×{spot.qty} — {formatRub(spot.amount)}
-                </Text>
-              ))}
-              <View style={styles.actions}>
-                <Button title="Сверка ОК" onPress={() => void onOk(item.sessionId)} />
-                <Button title="Расхождение" variant="danger" onPress={() => void onMismatch(item.sessionId)} />
-              </View>
-            </View>
-          ))
+          completed.map(renderSession)
         )}
       </Card>
     </View>
   );
+}
+
+function SessionRow({
+  item,
+  onRequest,
+  onOk,
+  onMismatch,
+  onNoShow,
+}: {
+  item: AssistantSessionEntry;
+  onRequest: () => void;
+  onOk: () => void;
+  onMismatch: () => void;
+  onNoShow: () => void;
+}) {
+  const { colors } = useTheme();
+  return (
+    <View style={[styles.alertBox, { borderColor: levelColor(item.level, colors) }]}>
+      <Chip label={item.paidAt ? 'ОПЛАЧЕНО' : 'В ЗАЛЕ'} variant="onDark" />
+      <Text style={[styles.sessionId, { color: colors.textMuted }]}>Сессия {item.sessionId}</Text>
+      <Text style={[styles.store, { color: colors.text }]}>{item.storeName}</Text>
+      <Text style={[styles.meta, { color: levelColor(item.level, colors) }]}>
+        {item.itemCount} поз. · {formatRub(item.total)}
+      </Text>
+      {item.reasons.map((reason) => (
+        <Text key={reason} style={[styles.reason, { color: colors.textMuted }]}>
+          • {reason}
+        </Text>
+      ))}
+      {item.spotItems.length > 0 ? (
+        <Text style={[styles.subhead, { color: colors.text }]}>До 2 позиций для сверки</Text>
+      ) : null}
+      {item.spotItems.map((spot) => (
+        <Text key={`${item.sessionId}-${spot.name}`} style={{ color: colors.text, fontSize: 13 }}>
+          {spot.name} ×{spot.qty} — {formatRub(spot.amount)}
+        </Text>
+      ))}
+      <StaffActions status={item.staffStatus} onRequest={onRequest} onOk={onOk} onMismatch={onMismatch} onNoShow={onNoShow} />
+    </View>
+  );
+}
+
+function StaffActions({
+  status,
+  onRequest,
+  onOk,
+  onMismatch,
+  onNoShow,
+}: {
+  status: StaffCheckStatus;
+  onRequest: () => void;
+  onOk: () => void;
+  onMismatch: () => void;
+  onNoShow: () => void;
+}) {
+  if (status === 'none' || status === 'ok') {
+    return (
+      <View style={styles.actions}>
+        <Button title="На проверку" onPress={onRequest} />
+      </View>
+    );
+  }
+  if (status === 'pending') {
+    return (
+      <View style={styles.actions}>
+        <Button title="Сверка ОК" onPress={onOk} />
+        <Button title="Расхождение" variant="danger" onPress={onMismatch} />
+        <Button title="Не подошёл" variant="secondary" onPress={onNoShow} />
+      </View>
+    );
+  }
+  if (status === 'no_show') {
+    return (
+      <View style={styles.actions}>
+        <Button title="Сверка ОК" onPress={onOk} />
+      </View>
+    );
+  }
+  return null;
 }
 
 const styles = StyleSheet.create({
@@ -123,11 +168,6 @@ const styles = StyleSheet.create({
     fontSize: 16,
     fontWeight: '700',
     marginBottom: spacing.sm,
-  },
-  row: {
-    gap: spacing.xs,
-    paddingVertical: spacing.sm,
-    borderBottomWidth: StyleSheet.hairlineWidth,
   },
   alertBox: {
     gap: spacing.xs,

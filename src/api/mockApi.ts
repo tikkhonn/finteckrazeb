@@ -259,16 +259,28 @@ export class MockApi implements VtbGoApi {
     return this.engine.listAssistantBoard();
   }
 
-  async confirmRiskCheck(sessionId: string) {
-    const check = this.engine.confirmRiskCheck(sessionId);
+  async requestStaffCheck(sessionId: string) {
+    const staff = this.engine.requestStaffCheck(sessionId);
     await this.persist();
-    return check;
+    return staff;
+  }
+
+  async confirmRiskCheck(sessionId: string) {
+    const staff = this.engine.confirmRiskCheck(sessionId);
+    await this.persist();
+    return staff;
   }
 
   async reportRiskMismatch(sessionId: string) {
-    const check = this.engine.reportRiskMismatch(sessionId);
+    const staff = this.engine.reportRiskMismatch(sessionId);
     await this.persist();
-    return check;
+    return staff;
+  }
+
+  async reportNoShow(sessionId: string) {
+    const staff = this.engine.reportNoShow(sessionId);
+    await this.persist();
+    return staff;
   }
 
   async releaseToStore(sessionId: string) {

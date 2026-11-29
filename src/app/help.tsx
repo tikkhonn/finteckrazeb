@@ -23,9 +23,9 @@ export default function HelpScreen() {
         </Text>
       </Card>
       <Card>
-        <Text style={{ fontWeight: '700', color: colors.text }}>Выборочная проверка</Text>
+        <Text style={{ fontWeight: '700', color: colors.text }}>Проверка сотрудником КСО</Text>
         <Text style={{ color: colors.textMuted }}>
-          Покажите экран оплаченной покупки. Банк не гарантирует полноту физической корзины.
+          Если сотрудник отправил вас на проверку, подойдите к нему до оплаты. Пока он не закроет сверку, оплатить эту корзину нельзя.
         </Text>
       </Card>
     </Screen>

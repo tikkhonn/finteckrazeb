@@ -2,11 +2,13 @@ import { MockEngine } from '@/api/mock/engine';
 import { DEMO_COLA, DEMO_ENERGY } from '@/api/mock/demoSkus';
 import { demoExciseMark } from '@/domain/scanner/barcodeParser';
 import type { CartItem } from '@/domain/types';
+import { VtbGoError } from '@/domain/errors';
 import {
   AUDIT_DECAY_VISITS,
   AUDIT_RATE_BASE,
   AUDIT_RATE_DECAY,
   MONITORING_VISITS_AFTER_MISMATCH,
+  STAFF_HOLD_BEFORE_PAY,
   applyCheckOk,
   applyMismatch,
   auditRate,
@@ -86,7 +88,7 @@ describe('scorePaymentVisit', () => {
     );
     expect(
       score('anna', 0.01, { userRisk: { ...decayed, softDecayRemaining: AUDIT_DECAY_VISITS } }).check.customerNotice,
-    ).toBe(true);
+    ).toBe(false);
     expect(score('anna', 0.99).check.customerNotice).toBe(false);
   });
 
@@ -118,7 +120,7 @@ describe('scorePaymentVisit', () => {
   it('18+ в чеке — жёлтый; маркированная кола без 18+ — без флага', () => {
     const adult = score('anna', 0.99, { cartItems: [adultItem], cartTotal: adultItem.unitPrice });
     expect(adult.check.level).toBe('yellow');
-    expect(adult.check.customerNotice).toBe(true);
+    expect(adult.check.customerNotice).toBe(false);
 
     const exciseOnly = score('anna', 0.99, { cartItems: [baseItem] });
     expect(exciseOnly.check.reasons).not.toContain('В чеке товар 18+');
@@ -139,7 +141,8 @@ describe('scorePaymentVisit', () => {
     risk = applyMismatch('anna', risk);
     expect(risk.forceCheck).toBe(true);
     const forced = score('anna', 0.99, { userRisk: risk });
-    expect(forced.check.customerNotice).toBe(true);
+    expect(forced.check.customerNotice).toBe(false);
+    expect(forced.check.attentionRequired).toBe(true);
     expect(forced.check.reasons).toContain('Принудительная сверка по банковскому ID');
   });
 });
@@ -176,7 +179,7 @@ function engineWithRng(rngValue: number | (() => number), now = 1_700_000_000_00
 }
 
 describe('MockEngine risk', () => {
-  it('пишет customerNotice в платёж и riskCheck в покупку', () => {
+  it('подсвечивает 18+ и не показывает покупателю плашку само', () => {
     const { engine, pay } = engineWithRng(0.99);
     engine.useCatalog('full');
     const session = engine.startSession('store_udoma');
@@ -184,8 +187,9 @@ describe('MockEngine risk', () => {
     engine.finalizeCart(session.id);
     const payment = pay(session.id, 'once');
     const purchase = engine.getPurchase(session.id);
-    expect(payment.customerNotice).toBe(true);
+    expect(payment.customerNotice).toBe(false);
     expect(purchase.riskCheck?.reasons).toContain('В чеке товар 18+');
+    expect(purchase.riskCheck?.attentionRequired).toBe(true);
   });
 
   it('Soft Decay: после «Сверка ОК» 1,5%, затем снова 5% и фоновый аудит', () => {
@@ -197,6 +201,7 @@ describe('MockEngine risk', () => {
     engine.finalizeCart(auditSession.id);
     pay(auditSession.id, 'decay-audit');
     expect(engine.getPurchase(auditSession.id).riskCheck?.reasons).toContain('Фоновый аудит');
+    engine.requestStaffCheck(auditSession.id);
     engine.confirmRiskCheck(auditSession.id);
 
     roll = 0.03;
@@ -205,6 +210,7 @@ describe('MockEngine risk', () => {
     engine.finalizeCart(betweenSession.id);
     const betweenPay = pay(betweenSession.id, 'decay-between');
     expect(betweenPay.customerNotice).toBe(false);
+    expect(engine.getPurchase(betweenSession.id).riskCheck?.reasons).not.toContain('Фоновый аудит');
 
     roll = 0.99;
     for (let i = 0; i < AUDIT_DECAY_VISITS - 1; i += 1) {
@@ -268,6 +274,7 @@ describe('MockEngine risk', () => {
     engine.addItem(flagged.id, demoExciseMark(DEMO_ENERGY.barcode));
     engine.finalizeCart(flagged.id);
     pay(flagged.id, 'sanction-first-pay');
+    engine.requestStaffCheck(flagged.id);
     engine.reportRiskMismatch(flagged.id);
 
     for (let i = 0; i < MONITORING_VISITS_AFTER_MISMATCH; i += 1) {
@@ -285,15 +292,77 @@ describe('MockEngine risk', () => {
     engine.addItem(secondFlag.id, PEAS);
     engine.finalizeCart(secondFlag.id);
     pay(secondFlag.id, 'sanction-second-pay');
+    engine.requestStaffCheck(secondFlag.id);
     engine.reportRiskMismatch(secondFlag.id);
 
     const forced = engine.startSession('store_udoma');
     engine.addItem(forced.id, PEAS);
     engine.finalizeCart(forced.id);
     const forcedPay = pay(forced.id, 'sanction-forced');
-    expect(forcedPay.customerNotice).toBe(true);
+    expect(forcedPay.customerNotice).toBe(false);
     expect(engine.getPurchase(forced.id).riskCheck?.reasons).toContain(
       'Принудительная сверка по банковскому ID',
     );
+  });
+
+  it('закрывает оплату только после кнопки сотрудника', () => {
+    let roll = 0.99;
+    const { engine, pay } = engineWithRng(() => roll);
+    const session = engine.startSession('store_udoma');
+    engine.addItem(session.id, KITKAT);
+    engine.finalizeCart(session.id);
+    engine.requestStaffCheck(session.id);
+    expect(() => pay(session.id, 'held')).toThrow(VtbGoError);
+    expect(() => pay(session.id, 'held')).toThrow(STAFF_HOLD_BEFORE_PAY);
+
+    engine.reportNoShow(session.id);
+    expect(() => pay(session.id, 'no-show')).toThrow(STAFF_HOLD_BEFORE_PAY);
+    engine.confirmRiskCheck(session.id);
+    expect(pay(session.id, 'late-ok').status).toBe('succeeded');
+
+    roll = 0.99;
+    for (let i = 0; i < MONITORING_VISITS_AFTER_MISMATCH; i += 1) {
+      const monitored = engine.startSession('store_udoma');
+      engine.addItem(monitored.id, KITKAT);
+      engine.finalizeCart(monitored.id);
+      pay(monitored.id, `no-show-monitor-${i}`);
+    }
+
+    roll = 0.04;
+    const next = engine.startSession('store_udoma');
+    engine.addItem(next.id, KITKAT);
+    engine.finalizeCart(next.id);
+    pay(next.id, 'still-base-rate');
+    expect(engine.getPurchase(next.id).riskCheck?.reasons).toContain('Фоновый аудит');
+  });
+
+  it('расхождение оставляет эту оплату закрытой', () => {
+    const { engine, pay } = engineWithRng(0.99);
+    const session = engine.startSession('store_udoma');
+    engine.addItem(session.id, KITKAT);
+    engine.finalizeCart(session.id);
+    engine.requestStaffCheck(session.id);
+    engine.reportRiskMismatch(session.id);
+    expect(() => pay(session.id, 'mismatch')).toThrow(STAFF_HOLD_BEFORE_PAY);
+    expect(() => engine.confirmRiskCheck(session.id)).toThrow(VtbGoError);
+  });
+
+  it('превью планшета не сжигает визиты мониторинга', () => {
+    const { engine, pay } = engineWithRng(0.99);
+    const flagged = engine.startSession('store_udoma');
+    engine.addItem(flagged.id, KITKAT);
+    engine.finalizeCart(flagged.id);
+    pay(flagged.id, 'preview-flag');
+    engine.requestStaffCheck(flagged.id);
+    engine.reportRiskMismatch(flagged.id);
+
+    const watched = engine.startSession('store_udoma');
+    engine.addItem(watched.id, KITKAT);
+    engine.finalizeCart(watched.id);
+    for (let i = 0; i < 8; i += 1) {
+      engine.listAssistantBoard();
+    }
+    pay(watched.id, 'preview-pay');
+    expect(engine.getPurchase(watched.id).riskCheck?.monitoringOnly).toBe(true);
   });
 });

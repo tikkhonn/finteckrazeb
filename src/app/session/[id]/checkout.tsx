@@ -5,10 +5,12 @@ import { StyleSheet, Text } from 'react-native';
 import { diffCarts, formatWeightLine, isCartChanged } from '@/domain/cart';
 import { isVtbGoError } from '@/domain/errors';
 import { formatRub } from '@/domain/money';
+import { isPaymentBlockedByStaff, STAFF_HOLD_BEFORE_PAY } from '@/domain/risk/scoreVisit';
 import type { PaymentMethod } from '@/domain/types';
 import { authenticatePayment } from '@/features/authenticatePayment';
 import { CartDiffSheet } from '@/features/CartDiffSheet';
 import { CashbackPlaque } from '@/features/CashbackPlaque';
+import { SpotCheckNotice } from '@/features/SpotCheckNotice';
 import { PaymentMethodPicker } from '@/features/PaymentMethodPicker';
 import { useFinalizeCart, usePay, useSession } from '@/queries/hooks';
 import { useUiStore } from '@/store/uiStore';
@@ -48,8 +50,10 @@ export default function CheckoutScreen() {
   const current = session;
   const diff = snapshot ? diffCarts(snapshot, current.cart) : null;
   const changed = Boolean(diff && isCartChanged(diff) && current.cart.version !== acknowledged);
+  const staffHold = isPaymentBlockedByStaff(current.staffCheck);
   const canPay =
     !changed &&
+    !staffHold &&
     (current.status === 'reviewing' || current.status === 'declined') &&
     current.cart.items.length > 0;
 
@@ -101,6 +105,12 @@ export default function CheckoutScreen() {
         <Text style={typography.h2}>{session.storeName}</Text>
         <Text style={[styles.success, { color: colors.success }]}>Корзина проверена</Text>
       </AnimatedEnter>
+
+      {staffHold ? (
+        <AnimatedEnter index={1}>
+          <SpotCheckNotice message={STAFF_HOLD_BEFORE_PAY} />
+        </AnimatedEnter>
+      ) : null}
 
       <AnimatedEnter index={1}>
         <Card variant="elevated">

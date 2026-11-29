@@ -2,9 +2,11 @@ import { router, useLocalSearchParams } from 'expo-router';
 import { useEffect } from 'react';
 import { Alert, Pressable, StyleSheet, Text, View } from 'react-native';
 
+import { isVtbGoError } from '@/domain/errors';
+import { isPaymentBlockedByStaff, STAFF_HOLD_BEFORE_PAY } from '@/domain/risk/scoreVisit';
 import { CashbackPlaque } from '@/features/CashbackPlaque';
 import { CartItemRow } from '@/features/CartItemRow';
-import { isVtbGoError } from '@/domain/errors';
+import { SpotCheckNotice } from '@/features/SpotCheckNotice';
 import { useCancelSession, useFinalizeCart, useSession, useUpdateQty } from '@/queries/hooks';
 import { useUiStore } from '@/store/uiStore';
 import { Amount, AnimatedEnter, Button, Card, Screen, spacing, useTheme } from '@/ui';
@@ -47,6 +49,7 @@ export default function CartScreen() {
   }
 
   const editable = session.status === 'shopping' || session.status === 'reviewing' || session.status === 'declined';
+  const staffHold = isPaymentBlockedByStaff(session.staffCheck);
 
   return (
     <Screen
@@ -63,7 +66,7 @@ export default function CartScreen() {
             variant="secondary"
             onPress={() => void complete()}
             loading={finalize.isPending}
-            disabled={session.cart.items.length === 0 || !editable}
+            disabled={session.cart.items.length === 0 || !editable || staffHold}
           />
         </View>
       }
@@ -72,6 +75,12 @@ export default function CartScreen() {
         <Text style={typography.h2}>{session.storeName}</Text>
         <Text style={[styles.muted, { color: colors.textMuted }]}>Ваша корзина</Text>
       </AnimatedEnter>
+
+      {staffHold ? (
+        <AnimatedEnter index={1}>
+          <SpotCheckNotice message={STAFF_HOLD_BEFORE_PAY} />
+        </AnimatedEnter>
+      ) : null}
 
       <AnimatedEnter index={1}>
         <Card variant="elevated">

@@ -1,6 +1,6 @@
 import { lineAmount } from '@/domain/cart';
 import type { ProfileId } from '@/domain/profile';
-import type { CartItem, RiskCheck, RiskLevel, UserRiskState } from '@/domain/types';
+import type { CartItem, RiskCheck, RiskLevel, StaffCheck, UserRiskState } from '@/domain/types';
 
 export const AUDIT_RATE_BASE = 0.05;
 export const AUDIT_RATE_DECAY = 0.015;
@@ -11,8 +11,26 @@ export const TIME_IN_STORE_MS = 20_000;
 export const FAST_CHECKOUT_MIN_TOTAL = 500;
 export const REMOVED_ITEM_MIN_PRICE = 200;
 
-export const CUSTOMER_SPOT_CHECK_NOTICE =
-  'Быстрая сверка 2 позиций на зоне КСО без очереди (5 секунд)';
+export const STAFF_HOLD_BEFORE_PAY = 'Подойдите к сотруднику КСО до оплаты';
+export const STAFF_HOLD_AFTER_PAY = 'Подойдите к сотруднику КСО';
+
+export function isPaymentBlockedByStaff(check: StaffCheck | undefined): boolean {
+  const status = check?.status ?? 'none';
+  return status === 'pending' || status === 'mismatch' || status === 'no_show';
+}
+
+export function shouldCallCustomerToStaff(check: StaffCheck | undefined): boolean {
+  const status = check?.status ?? 'none';
+  return status === 'pending' || status === 'no_show';
+}
+
+export function stablePreviewRng(sessionId: string, cartVersion: number): number {
+  let hash = (cartVersion + 1) >>> 0;
+  for (let i = 0; i < sessionId.length; i += 1) {
+    hash = (Math.imul(hash, 33) + sessionId.charCodeAt(i)) >>> 0;
+  }
+  return (hash % 10000) / 10000;
+}
 
 export interface RemovedLine {
   name: string;
@@ -92,8 +110,24 @@ export function pickSpotCheckItems(cartItems: CartItem[]): RiskCheck['spotItems'
   return ranked.slice(0, 2);
 }
 
+export function previewVisitRisk(input: ScoreVisitInput): RiskCheck {
+  return buildVisitCheck(input);
+}
+
 export function scorePaymentVisit(input: ScoreVisitInput): ScoreVisitResult {
-  const userRisk = { ...input.userRisk };
+  const check = buildVisitCheck(input);
+  const nextUserRisk = { ...input.userRisk };
+  if (nextUserRisk.softDecayRemaining > 0) {
+    nextUserRisk.softDecayRemaining -= 1;
+  }
+  if (nextUserRisk.monitoringVisitsRemaining > 0) {
+    nextUserRisk.monitoringVisitsRemaining -= 1;
+  }
+  return { check, nextUserRisk };
+}
+
+function buildVisitCheck(input: ScoreVisitInput): RiskCheck {
+  const userRisk = input.userRisk;
   const reasons: string[] = [];
   let level: RiskLevel = 'clear';
 
@@ -139,32 +173,21 @@ export function scorePaymentVisit(input: ScoreVisitInput): ScoreVisitResult {
   }
 
   const attentionRequired = forcedAudit || monitoringOnly || behavioralTrigger || backgroundAudit;
-  const customerNotice = forcedAudit || behavioralTrigger || backgroundAudit;
 
-  const nextUserRisk = { ...userRisk };
-  if (nextUserRisk.softDecayRemaining > 0) {
-    nextUserRisk.softDecayRemaining -= 1;
-  }
-  if (nextUserRisk.monitoringVisitsRemaining > 0) {
-    nextUserRisk.monitoringVisitsRemaining -= 1;
-  }
-
-  const check: RiskCheck = {
+  return {
     sessionId: '',
     profileId: input.profileId,
     level,
     reasons,
-    customerNotice,
+    customerNotice: false,
     attentionRequired,
     monitoringOnly: monitoringOnly && !behavioralTrigger && !forcedAudit,
     spotItems: pickSpotCheckItems(input.cartItems),
     itemCount: input.cartItems.reduce((sum, item) => sum + item.qty, 0),
     total: input.cartTotal,
     paidAt: input.now,
-    resolved: attentionRequired ? 'pending' : 'ok',
+    resolved: 'ok',
   };
-
-  return { check, nextUserRisk };
 }
 
 export function applyCheckOk(profileId: ProfileId, state?: UserRiskState): UserRiskState {
