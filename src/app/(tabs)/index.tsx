@@ -2,9 +2,9 @@ import { router } from 'expo-router';
 import { Pressable, StyleSheet, Text } from 'react-native';
 
 import { BankCard } from '@/features/BankCard';
+import { HomeHeader } from '@/features/HomeHeader';
 import { HomeOffers } from '@/features/HomeOffers';
 import { HomeRibbon } from '@/features/HomeRibbon';
-import { dayGreeting } from '@/features/homeContent';
 import { useActiveProfile } from '@/store/profileStore';
 import {
   AnimatedEnter,
@@ -16,13 +16,12 @@ import {
 
 export default function HomeScreen() {
   const profile = useActiveProfile();
-  const { colors, typography } = useTheme();
+  const { colors } = useTheme();
 
   return (
     <Screen background="sky" edges={['top']} tabInset>
       <AnimatedEnter index={0}>
-        <Text style={[styles.hello, { color: colors.textMuted }]}>{dayGreeting()}</Text>
-        <Text style={typography.title}>{profile.firstName}</Text>
+        <HomeHeader profile={profile} />
       </AnimatedEnter>
 
       <HomeRibbon />
@@ -60,7 +59,6 @@ export default function HomeScreen() {
 }
 
 const styles = StyleSheet.create({
-  hello: { fontSize: 12, fontWeight: '400' },
   sectionLabel: { fontSize: 13, fontWeight: '600' },
   featuredKicker: { fontSize: 12, fontWeight: '600', color: 'rgba(255,255,255,0.8)' },
   featuredTitle: { fontSize: 18, fontWeight: '700', color: '#FFFFFF' },
